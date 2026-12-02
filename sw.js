@@ -1,5 +1,5 @@
 /* 掐指神通 · 离线缓存 */
-var CACHE = 'daoshu-v10';
+var CACHE = 'daoshu-v11';
 var ASSETS = [
   './',
   './index.html',
@@ -7,6 +7,8 @@ var ASSETS = [
   './js/lunar.js',
   './js/data.js',
   './js/engine.js',
+  './js/liuren-detail-data.js',
+  './js/liuren-detail.js',
   './js/meihua-data.js',
   './js/meihua-bai.js',
   './js/meihua.js',

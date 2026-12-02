@@ -19,6 +19,7 @@
   var LYD = window.LiuYaoData;
   var ZG = window.Zhuge;
   var ZGD = window.ZhugeData;
+  var LD = window.LiurenDetail;
   var JB = window.Jiaobei;
   var JBD = window.JiaobeiData;
 
@@ -581,6 +582,7 @@
   function resultHTML(res, basis, question) {
     var m = res.main;
     var lines = R.phaseLines(res.stops);
+    var detail = LD.interpret(res, question);
 
     var steps = lines.map(function (ln) {
       return '<div class="step' + (ln.palace.key === m.key && ln.label === '人和' ? ' is-final' : '') + '">'
@@ -644,9 +646,11 @@
       + '    <p class="basis" style="margin-top:12px">' + esc(res.yingqi) + '</p>'
       + '  </div>'
 
+      + lrDetailHTML(detail)
+
       + lrBaiHTML(res)
 
-      + termsSectionHTML('天时 地利 人和 应期 ' + m.god + ' 五行 相生 相克 ' + m.name)
+      + termsSectionHTML('天时 地利 人和 应期 ' + m.god + ' 五行 相生 相克 ' + m.name + ' 取象')
 
       + '  <div class="basis">'
       + '    <b>起课依据</b>　' + esc(basis) + '<br>'
@@ -671,6 +675,7 @@
         + '\n主宫：' + res.main.name + '（' + res.main.luck.label + '）'
         + '\n' + res.main.verse.replace(/\n/g, '')
         + '\n' + res.verdict.head + res.verdict.body
+        + '\n\n' + LD.toText(LD.interpret(res, S.question))
         + '\n—— 掐指神通 · ' + S.basis;
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(txt).then(function () { toast('已复制课式'); }, function () { fallbackCopy(txt); });
@@ -841,6 +846,47 @@
   }
 
   /** 小六壬白话解 */
+  function lrDetailHTML(d) {
+    var steps = d.steps.map(function (s) {
+      return '<div class="ld-step' + (s.isLast ? ' is-last' : '') + '">'
+        + '<div class="ld-step-head">'
+        + '  <span class="ld-step-label">' + esc(s.label) + '</span>'
+        + '  <b>' + esc(s.name) + '</b>'
+        + '  <span class="ld-step-meta">属' + esc(s.element) + ' · ' + esc(s.luck) + '</span>'
+        + '</div>'
+        + '<p class="ld-step-text">' + esc(s.image) + '</p>'
+        + '</div>';
+    }).join('');
+
+    var picks = d.picks.map(function (p, i) {
+      return '<div class="ld-pick"><span class="ld-pick-n">' + (i + 1) + '</span>' + esc(p) + '</div>';
+    }).join('');
+
+    return '<div class="card bai-card ld-card">'
+      + '<div class="bai-head">'
+      + '  <span class="bai-tag">就 事 细 读</span>'
+      + '  <span class="bai-sub">' + esc(d.catLabel) + (d.hasQuestion ? '' : ' · 未填所问') + '</span>'
+      + '</div>'
+
+      + (d.hasQuestion
+          ? '<p class="ld-q"><b>所问</b>　' + esc(d.question) + '</p>'
+          : '<p class="ld-q"><b>所问</b>　<span style="color:var(--gold-dim)">未填，按通用取象</span></p>')
+
+      + '<div class="ld-block-title">逐 宫 取 象</div>'
+      + '<div class="ld-steps">' + steps + '</div>'
+
+      + '<div class="ld-block-title">综 合 取 象</div>'
+      + '<p class="ld-text">' + esc(d.summary) + '</p>'
+
+      + '<div class="ld-block-title">具 体 建 议</div>'
+      + '<div class="ld-picks">' + picks + '</div>'
+      + '<p class="ld-line"><span class="ld-key">避忌</span>' + esc(d.avoid) + '</p>'
+      + '<p class="ld-line"><span class="ld-key">做法</span>' + esc(d.action) + '</p>'
+
+      + '<p class="ld-note">' + esc(d.note) + '</p>'
+      + '</div>';
+  }
+
   function lrBaiHTML(res) {
     var m = res.main;
     var lines = [];
