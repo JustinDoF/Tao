@@ -1,5 +1,5 @@
 /* 掐指神通 · 离线缓存 */
-var CACHE = 'daoshu-v9';
+var CACHE = 'daoshu-v10';
 var ASSETS = [
   './',
   './index.html',
@@ -16,6 +16,8 @@ var ASSETS = [
   './js/liuyao.js',
   './js/zhuge-data.js',
   './js/zhuge.js',
+  './js/jiaobei-data.js',
+  './js/jiaobei.js',
   './js/compass.js',
   './js/glossary.js',
   './js/app.js',

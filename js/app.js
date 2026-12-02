@@ -19,6 +19,8 @@
   var LYD = window.LiuYaoData;
   var ZG = window.Zhuge;
   var ZGD = window.ZhugeData;
+  var JB = window.Jiaobei;
+  var JBD = window.JiaobeiData;
 
   var $ = function (s, r) { return (r || document).querySelector(s); };
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
@@ -46,6 +48,13 @@
     zgChars: ['', '', ''],
     zgNums: ['', '', ''],
     zgResult: null,
+    jbSession: null,
+    jbSaved: false,
+    jbRecordId: null,
+    jbBusy: false,
+    jbShakeOn: false,
+    jbShakeHandler: null,
+    jbShakeAt: 0,
     basis: '',
     ts: 0,
     history: [],
@@ -60,7 +69,7 @@
       var d = JSON.parse(raw);
       if (Array.isArray(d.history)) S.history = d.history;
       if (d.settings) S.settings = Object.assign(S.settings, d.settings);
-      if (d.art === 'liuren' || d.art === 'meihua' || d.art === 'qimen' || d.art === 'liuyao' || d.art === 'zhuge') S.art = d.art;
+      if (d.art === 'liuren' || d.art === 'meihua' || d.art === 'qimen' || d.art === 'liuyao' || d.art === 'zhuge' || d.art === 'jiaobei') S.art = d.art;
     } catch (e) { /* 忽略 */ }
   }
   function saveStore() {
@@ -752,6 +761,23 @@
           + '<div class="rec-arrow">›</div>'
           + '</div>';
       }
+      if (h.art === 'jiaobei') {
+        var jb = h.jb || {};
+        var jbRounds = jb.rounds || [];
+        var jbLast = jbRounds[jbRounds.length - 1];
+        var jbSeal = jb.verdict === 'confirmed' ? '应' : (jbLast ? JBD.types[jbLast.type].mark : '杯');
+        var jbTitle = jb.verdict === 'confirmed' ? '三圣应允'
+          : (jbLast ? JBD.types[jbLast.type].name + ' · 连' + (jb.streak || 0) + '圣' : '未掷杯');
+        return '<div class="rec" data-id="' + h.id + '">'
+          + '<div class="rec-seal jb">' + jbSeal + '</div>'
+          + '<div class="rec-body">'
+          + '  <div class="rec-q">' + (h.q ? esc(h.q) : '<span style="color:#6f7676">未记所问</span>') + '</div>'
+          + '  <div class="rec-meta">' + fmtDate(h.ts) + ' · 圣杯 · ' + jbTitle
+          + ' · ' + jbRounds.length + '杯</div>'
+          + '</div>'
+          + '<div class="rec-arrow">›</div>'
+          + '</div>';
+      }
       var r = R.castFromCounts(h.counts);
       return '<div class="rec" data-id="' + h.id + '">'
         + '<div class="rec-seal">' + r.main.name + '</div>'        + '<div class="rec-body">'
@@ -792,6 +818,9 @@
       var zg3 = h.zg || {};
       S.ts = h.ts;
       body = zgResultHTML(ZG.cast(zg3.chars, zg3.strokes || [1, 1, 1]));
+    } else if (h.art === 'jiaobei') {
+      S.ts = h.ts;
+      body = jbResultHTML(h.jb || {}, h.q, h.ts, true);
     } else {
       body = resultHTML(R.castFromCounts(h.counts), h.basis, h.q);
     }
@@ -850,11 +879,15 @@
       el.onclick = function () {
         var a = el.getAttribute('data-art');
         if (S.art === a) { S.page = 'cast'; window.scrollTo(0, 0); renderPage(); return; }
+        if (S.art === 'jiaobei') jbStopShake();
         S.art = a;
         S.page = 'cast';
         S.question = '';
         S.result = null;
         S.mhResult = null;
+        S.jbSession = null;
+        S.jbSaved = false;
+        S.jbRecordId = null;
         saveStore();
         window.scrollTo(0, 0);
         renderPage();
@@ -2385,6 +2418,314 @@
   }
 
   /* ==========================================================
+     圣杯 · 掷筊
+     ========================================================== */
+  function renderJiaobeiPage() {
+    var view = $('#view');
+    view.innerHTML = ''
+      + '<div class="card gold-line jb-intro">'
+      + '  <div class="jb-title">掷 筊 问 事</div>'
+      + '  <p class="meaning" style="font-size:12.5px;margin-top:8px">'
+      + '    一副两片，平面为阳、凸面为阴。一次只问一件事，连得三圣为准。'
+      + '  </p>'
+      + '  <div class="jb-legend">'
+      + '    <span class="jb-lg sheng"><b>圣</b>一阴一阳 · 可</span>'
+      + '    <span class="jb-lg xiao"><b>笑</b>两阳 · 未定</span>'
+      + '    <span class="jb-lg yin"><b>阴</b>两阴 · 不可</span>'
+      + '  </div>'
+      + '</div>'
+      + '<input class="q-input" id="qInput" maxlength="60" placeholder="所问何事（一次只问一件，可略）">'
+      + '<div id="jbStage"></div>'
+      + '<button class="cast-btn" id="jbCastBtn">摇　杯</button>'
+      + '<div class="mini-row" style="margin-top:10px">'
+      + '  <button class="mini-btn" id="jbShakeBtn">开启摇一摇</button>'
+      + '  <button class="mini-btn" id="jbResetBtn">重问一事</button>'
+      + '</div>'
+      + '<p class="hint" id="jbShakeTip" style="margin-top:10px;text-align:center"></p>'
+      + '<div id="jbRounds"></div>'
+      + '<div id="jbResultBox"></div>';
+    setSubtitle('圣杯 · 掷筊问事');
+
+    var q = $('#qInput');
+    if (q) q.value = S.question || '';
+    $('#jbCastBtn').onclick = jbCastOnce;
+    $('#jbResetBtn').onclick = jbReset;
+    $('#jbShakeBtn').onclick = jbToggleShake;
+    jbUpdateShakeBtn();
+    renderJiaobeiState(null);
+  }
+
+  function jbStageHTML(t, shaking) {
+    var l = t ? JBD.sides[t.left] : null;
+    var r = t ? JBD.sides[t.right] : null;
+    var tip = t ? (t.typeName + ' · ' + t.face)
+      : (S.jbSession && S.jbSession.done ? '三圣已成 · 所问应允'
+        : (S.jbSession && S.jbSession.rounds.length ? '双杯再合，静待下一杯' : '双杯合掌，静待一问'));
+    return ''
+      + '<div class="jb-stage' + (shaking ? ' is-shaking' : '') + '">'
+      + '  <div class="jb-halo"></div>'
+      + '  <div class="jb-cups">'
+      + '    <div class="jb-cup ' + (t ? t.left : 'idle') + '"><b>' + (l ? l.short : '筊') + '</b><small>' + (l ? l.shape : '合') + '</small></div>'
+      + '    <div class="jb-cup ' + (t ? t.right : 'idle') + '"><b>' + (r ? r.short : '筊') + '</b><small>' + (r ? r.shape : '合') + '</small></div>'
+      + '  </div>'
+      + '  <div class="jb-stage-tip">' + esc(tip) + '</div>'
+      + '</div>';
+  }
+
+  function jbRoundsHTML(sess) {
+    if (!sess.rounds || !sess.rounds.length) return '';
+    var items = sess.rounds.map(function (t, i) {
+      return '<div class="jb-round ' + t.type + '">'
+        + '<span class="jr-no">' + (i + 1) + '</span>'
+        + '<span class="jr-mark">' + esc(t.mark) + '</span>'
+        + '<span class="jr-face">' + esc(t.comboLabel) + '</span>'
+        + '</div>';
+    }).join('');
+    return '<div class="section-title">掷 杯 记 录</div>'
+      + '<div class="card"><div class="jb-rounds">' + items + '</div>'
+      + '<p class="hint" style="margin-top:10px">当前连圣 <b>' + sess.streak + ' / ' + JBD.rule.target
+      + '</b>　·　共 ' + sess.rounds.length + ' 杯　·　最佳连圣 ' + sess.best + '</p></div>';
+  }
+
+  function jbResultHTML(sess, question, ts, readonly) {
+    var s = sess || JB.newSession();
+    var v = JB.summarize(s);
+    var rounds = s.rounds || [];
+    var last = rounds[rounds.length - 1];
+    var seal = last ? last.mark : '杯';
+    var terms = '圣杯 笑杯 阴杯 阳面 阴面 筊杯 掷筊 三圣杯 '
+      + (last ? last.typeName + ' ' + last.face + ' ' + last.comboLabel : '');
+
+    return ''
+      + '<div class="result">'
+      + '  <div class="card gold-line jb-card">'
+      + '    <div class="jb-card-top">'
+      + '      <div class="jb-seal">' + esc(seal) + '</div>'
+      + '      <div class="jb-card-main">'
+      + '        <div class="jb-card-label">杯 相 判 读</div>'
+      + '        <div class="jb-card-title">' + esc(v.label) + '</div>'
+      + (last ? '<div class="jb-card-sub">末杯 ' + esc(D_sideName(last.left)) + ' / '
+          + esc(D_sideName(last.right)) + ' → ' + esc(last.typeName) + '</div>' : '')
+      + '      </div>'
+      + '      <span class="luck-tag ' + v.cls + '">' + esc(v.label.split(' · ')[0]) + '</span>'
+      + '    </div>'
+      + '  </div>'
+
+      + '  <div class="card bai-card" style="margin-top:14px">'
+      + '    <div class="bai-head"><span class="bai-tag">白 话 解</span>'
+      + '    <span class="bai-sub">这一杯怎么看</span></div>'
+      + v.lines.map(function (x) { return '<p class="bai-text" style="margin:0 0 10px">' + esc(x) + '</p>'; }).join('')
+      + '    <div class="bai-use"><span>怎 么 用</span>' + esc(v.advice) + '</div>'
+      + '  </div>'
+
+      + termsSectionHTML(terms)
+
+      + '  <div class="basis" style="margin-top:14px">'
+      + '    <b>杯序</b>　' + esc(JB.basisOf(s)) + '<br>'
+      + '    <b>连圣</b>　' + s.streak + ' / ' + JBD.rule.target + '（最佳 ' + s.best + '）<br>'
+      + '    <b>计数</b>　圣 ' + (s.counts ? s.counts.sheng : 0)
+      + ' · 笑 ' + (s.counts ? s.counts.xiao : 0)
+      + ' · 阴 ' + (s.counts ? s.counts.yin : 0) + '<br>'
+      + '    <b>所问</b>　' + (question ? esc(question) : '未填') + '<br>'
+      + '    <b>记时</b>　' + fmtDate(ts || S.ts || Date.now())
+      + '  </div>'
+
+      + (readonly ? '' : '<div class="row-actions">'
+          + '<button id="jbCopy">复制杯文</button>'
+          + '<button id="jbSave">' + (S.jbSaved ? '更新课录' : '存此课') + '</button>'
+          + '<button id="jbAgain">再问一事</button>'
+          + '</div>')
+
+      + '  <p class="foot-note">杯相依通行说法：平面为阳、凸面为阴；一阴一阳为圣，两阳为笑，两阴为阴。'
+      + '各地称呼与确认次数略有差异，本作以连三圣为准。传统文化参详，非科学预测。</p>'
+      + '</div>';
+  }
+
+  function D_sideName(k) {
+    return JBD.sides[k] ? JBD.sides[k].name : String(k);
+  }
+
+  function jbUpdateShakeBtn() {
+    var b = $('#jbShakeBtn'), tip = $('#jbShakeTip');
+    if (!b) return;
+    b.classList.toggle('on', !!S.jbShakeOn);
+    b.textContent = S.jbShakeOn ? '关闭摇一摇' : '开启摇一摇';
+    if (tip) tip.textContent = S.jbShakeOn
+      ? '摇一摇已开启：握持手机轻摇一次即掷一杯，两次间隔约 1 秒。'
+      : 'iPhone 需先点「开启摇一摇」授权动作权限；也可直接点上方按钮摇杯。';
+  }
+
+  function jbToggleShake() {
+    if (S.jbShakeOn) { jbStopShake(); toast('已关闭摇一摇'); return; }
+    var DME = window.DeviceMotionEvent;
+    if (!DME) { toast('此设备不支持摇一摇，请点按钮'); return; }
+
+    function start() {
+      if (S.jbShakeOn) return;
+      S.jbShakeOn = true;
+      S.jbShakeAt = 0;
+      S.jbShakeHandler = function (e) {
+        if (S.page !== 'cast' || S.art !== 'jiaobei') return;
+        var now = Date.now();
+        if (now - S.jbShakeAt < 900) return;
+        var mag = 0, use = false;
+        var a = e.acceleration;
+        if (a && (a.x || a.y || a.z)) {
+          mag = Math.sqrt((a.x || 0) * (a.x || 0) + (a.y || 0) * (a.y || 0) + (a.z || 0) * (a.z || 0));
+          use = mag > 11;
+        } else {
+          var g = e.accelerationIncludingGravity;
+          if (g) {
+            mag = Math.sqrt((g.x || 0) * (g.x || 0) + (g.y || 0) * (g.y || 0) + (g.z || 0) * (g.z || 0));
+            use = Math.abs(mag - 9.8) > 5.5;
+          }
+        }
+        if (use) { S.jbShakeAt = now; jbCastOnce(); }
+      };
+      window.addEventListener('devicemotion', S.jbShakeHandler);
+      jbUpdateShakeBtn();
+      toast('摇一摇已开启');
+    }
+
+    if (typeof DME.requestPermission === 'function') {
+      DME.requestPermission().then(function (res) {
+        if (res === 'granted') start();
+        else toast('未获得动作权限，请点按钮摇杯');
+      }).catch(function () { toast('动作权限请求失败，请点按钮'); });
+    } else start();
+  }
+
+  function jbStopShake() {
+    if (S.jbShakeHandler) {
+      window.removeEventListener('devicemotion', S.jbShakeHandler);
+      S.jbShakeHandler = null;
+    }
+    S.jbShakeOn = false;
+    jbUpdateShakeBtn();
+  }
+
+  function jbCastOnce() {
+    if (S.jbBusy) return;
+    var sess = S.jbSession || JB.newSession();
+    S.jbSession = sess;
+    if (sess.done) { toast('已得三圣，请点「再问一事」'); return; }
+
+    var q = $('#qInput');
+    if (q) S.question = q.value.trim();
+    S.jbBusy = true;
+    var btn = $('#jbCastBtn');
+    if (btn) btn.disabled = true;
+    var stage = $('#jbStage');
+    if (stage) stage.classList.add('is-shaking');
+    tick(360);
+    buzz(18);
+
+    setTimeout(function () {
+      var t = JB.toss();
+      S.jbSession = JB.advance(S.jbSession, t);
+      S.jbBusy = false;
+      renderJiaobeiState(t);
+      if (S.jbSession.done) {
+        jbSaveRecord();
+        toast('连得三圣 · 已应允');
+      }
+      setTimeout(function () {
+        var box = $('#jbResultBox');
+        if (!box) return;
+        var y = box.getBoundingClientRect().top + window.scrollY - 74;
+        window.scrollTo({ top: y, behavior: 'smooth' });
+      }, 80);
+    }, 620);
+  }
+
+  function jbReset() {
+    S.jbSession = JB.newSession();
+    S.jbSaved = false;
+    S.jbRecordId = null;
+    S.jbBusy = false;
+    S.question = '';
+    S.ts = 0;
+    var q = $('#qInput');
+    if (q) q.value = '';
+    renderJiaobeiState(null);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function jbSaveRecord(force) {
+    var sess = S.jbSession;
+    if (!sess || !sess.rounds || !sess.rounds.length) return false;
+    if (!sess.done && !force) return false;
+
+    var rec = S.jbRecordId ? S.history.filter(function (x) { return x.id === S.jbRecordId; })[0] : null;
+    if (rec && rec.jb && rec.jb.verdict === 'confirmed') return false;
+
+    var ts = rec ? rec.ts : Date.now();
+    if (!rec) {
+      rec = {
+        id: String(ts) + Math.random().toString(36).slice(2, 6),
+        art: 'jiaobei',
+        ts: ts,
+        mode: '圣杯'
+      };
+      S.history.unshift(rec);
+    }
+    rec.q = S.question;
+    rec.basis = JB.basisOf(sess);
+    rec.jb = {
+      rounds: sess.rounds.slice(),
+      verdict: sess.verdict,
+      streak: sess.streak,
+      best: sess.best,
+      counts: sess.counts
+    };
+    S.jbRecordId = rec.id;
+    S.jbSaved = true;
+    S.ts = ts;
+    var sv = $('#jbSave');
+    if (sv) sv.textContent = '更新课录';
+    if (S.history.length > 60) S.history.length = 60;
+    saveStore();
+    return true;
+  }
+
+  function renderJiaobeiState(t) {
+    if (!S.jbSession) S.jbSession = JB.newSession();
+    var sess = S.jbSession;
+    var stage = $('#jbStage');
+    if (stage) stage.innerHTML = jbStageHTML(t, false);
+    var rounds = $('#jbRounds');
+    if (rounds) rounds.innerHTML = jbRoundsHTML(sess);
+    var box = $('#jbResultBox');
+    if (box) box.innerHTML = sess.rounds.length ? jbResultHTML(sess, S.question, S.ts, false) : '';
+
+    var btn = $('#jbCastBtn');
+    if (btn) {
+      btn.disabled = !!sess.done;
+      btn.textContent = sess.done ? '已 成 局' : '摇　杯';
+    }
+    jbUpdateShakeBtn();
+    bindJbActions();
+  }
+
+  function bindJbActions() {
+    var c = $('#jbCopy');
+    if (c) c.onclick = function () {
+      var txt = JB.copyText(S.jbSession, S.question, S.ts || Date.now());
+      if (navigator.clipboard && navigator.clipboard.writeText)
+        navigator.clipboard.writeText(txt).then(function () { toast('已复制杯文'); }, function () { fallbackCopy(txt); });
+      else fallbackCopy(txt);
+    };
+    var sv = $('#jbSave');
+    if (sv) sv.onclick = function () {
+      if (jbSaveRecord(true)) toast('已存入课录');
+      else toast('本课已是最终课录');
+      renderJiaobeiState(null);
+    };
+    var ag = $('#jbAgain');
+    if (ag) ag.onclick = jbReset;
+  }
+
+  /* ==========================================================
      术法页
      ========================================================== */
   var METHODS = [
@@ -2393,6 +2734,7 @@
     { id: 'qimen', name: '奇门遁甲', desc: '时家转盘，九宫八门，择时择方。', ready: true },
     { id: 'liuyao', name: '六爻纳甲', desc: '铜钱摇卦，装卦纳甲，六亲六神断吉凶。', ready: true },
     { id: 'zhuge', name: '诸葛神数', desc: '三字定签，三百八十四签，一签一爻。', ready: true },
+    { id: 'jiaobei', name: '圣杯', desc: '掷筊问可否：一阴一阳为圣，连三圣为准。', ready: true },
     { id: 'taiyi', name: '太乙神数', desc: '三式之首，推演国运岁计。' }
   ];
 
@@ -2477,6 +2819,20 @@
       + '并非传统签诗原文。这样每一签都可追溯、可验算，不会凭空编造。</p>'
       + '</div>'
 
+      + '<div class="section-title">圣 杯 法 要</div>'
+      + '<div class="card">'
+      + '  <p class="meaning" style="font-size:12.5px">一副两片，新月形。平坦的一面为<b style="color:var(--gold-hi)">阳面</b>，'
+      + '凸起的一面为<b style="color:var(--gold-hi)">阴面</b>。掷地看朝上的两面，只问可否，不断细事。</p>'
+      + '  <div class="items" style="margin-top:12px">'
+      + '    <div class="item"><div class="k">圣杯</div><div class="v">一阴一阳，表示应允、可行。得一杯只是起意，通行以连得三圣为准。</div></div>'
+      + '    <div class="item"><div class="k">笑杯</div><div class="v">两阳朝上，表示未置可否。多因所问不清或机缘未到，宜把问题说具体再问。</div></div>'
+      + '    <div class="item"><div class="k">阴杯</div><div class="v">两阴朝上，表示不予应允。此事暂缓，不宜连环追问。</div></div>'
+      + '    <div class="item"><div class="k">连圣</div><div class="v">中途出笑杯或阴杯，连圣数归零，须从下一杯重新计。理想条件下连三圣概率约 1/8。</div></div>'
+      + '  </div>'
+      + '  <p class="hint" style="margin-top:12px;color:#6f7576">各地对杯面称呼与确认次数略有差异；本作依通行说法，'
+      + '不模拟「立杯」等特殊情形。</p>'
+      + '</div>'
+
       + '<div class="section-title">装 到 iPhone</div>'
       + '<div class="card">'
       + '  <div class="steps-guide">'
@@ -2487,7 +2843,7 @@
       + '  </div>'
       + '</div>'
 
-      + '<p class="foot-note">小六壬属道家民间掌诀，梅花易数本于邵雍《梅花易数》，奇门遁甲采时家转盘拆补法，六爻纳甲依《增删卜易》通行法，诸葛神数签义取卦辞爻位合成。<br>所出断语为传统文化推演，非科学预测，仅供参详与自省，勿据以决大事、代医疗。</p>';
+      + '<p class="foot-note">小六壬属道家民间掌诀，梅花易数本于邵雍《梅花易数》，奇门遁甲采时家转盘拆补法，六爻纳甲依《增删卜易》通行法，诸葛神数签义取卦辞爻位合成，圣杯依民间掷筊通行说法。<br>所出断语为传统文化推演，非科学预测，仅供参详与自省，勿据以决大事、代医疗。</p>';
   }
 
   /* ==========================================================
@@ -2573,6 +2929,7 @@
       if (S.art === 'qimen') { renderQimenPage(); gotoBottomFix(); return; }
       if (S.art === 'liuyao') { renderLiuyaoPage(); gotoBottomFix(); return; }
       if (S.art === 'zhuge') { renderZhugePage(); gotoBottomFix(); return; }
+      if (S.art === 'jiaobei') { renderJiaobeiPage(); gotoBottomFix(); return; }
       view.innerHTML = castPageHTML();
       setSubtitle();
       $$('#segMethod button').forEach(function (b) {
@@ -2610,6 +2967,7 @@
     t.onclick = function () {
       var p = t.getAttribute('data-page');
       if (p === S.page) { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+      if (S.art === 'jiaobei' && S.page === 'cast') jbStopShake();
       S.page = p;
       window.scrollTo(0, 0);
       renderPage();
@@ -2641,7 +2999,7 @@
   loadStore();
   renderPage();
   setInterval(function () {
-    if (S.page !== 'cast') return;
+    if (S.page !== 'cast' || S.art === 'jiaobei') return;
     if (S.art === 'meihua') {
       if (S.mhMethod === 'time' && !S.mhManual) updateMhTime();
     } else if (S.method === 'time' && !S.manual) {
